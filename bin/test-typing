@@ -3,5 +3,6 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p out
 printf '#[path="%s/../suzuri/crates/markdown_live_preview/src/math_typing.rs"]\nmod math_typing;\n' "$PWD" > out/typing.rs
-"$HOME/.cargo/bin/rustc" +1.100.0 --edition 2024 --test out/typing.rs -o out/typing
+PATH="$HOME/.cargo/bin:$PATH"
+rustc +1.100.0 --edition 2024 --test out/typing.rs -o out/typing
 out/typing
