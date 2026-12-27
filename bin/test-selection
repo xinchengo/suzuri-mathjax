@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../../suzuri"
+export PATH="$HOME/.cargo/bin:$PATH"
+python3 ../suzuri-mathjax/tests/selection.py

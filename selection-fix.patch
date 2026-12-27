@@ -1,0 +1,24 @@
+diff --git a/crates/editor/src/selection.rs b/crates/editor/src/selection.rs
+index 3b09dc6..0aeff32 100644
+--- a/crates/editor/src/selection.rs
++++ b/crates/editor/src/selection.rs
+@@ -1338,7 +1338,9 @@ impl Editor {
+             let tail;
+             match &mode {
+                 SelectMode::Character => {
+-                    head = position.to_point(&display_map);
++                    // A live preview can reveal or fold a block between hit testing
++                    // and this drag event. Revalidate against the current layout.
++                    head = display_map.clip_point(position, Bias::Left).to_point(&display_map);
+                     tail = pending.tail().to_point(buffer);
+                 }
+                 SelectMode::Word(original_range) => {
+@@ -1396,6 +1398,8 @@ impl Editor {
+                 }
+             };
+ 
++            let head = buffer.clip_point(head, Bias::Left);
++            let tail = buffer.clip_point(tail, Bias::Left);
+             if head < tail {
+                 pending.start = buffer.anchor_before(head);
+                 pending.end = buffer.anchor_before(tail);

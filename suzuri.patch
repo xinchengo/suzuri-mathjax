@@ -1,0 +1,663 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 897960a..0039215 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -11202,7 +11202,9 @@ dependencies = [
+  "remote",
+  "remote_server",
+  "semver",
++ "serde_json",
+  "settings",
++ "smol",
+  "suzuri_recovery",
+  "tempfile",
+  "text",
+diff --git a/crates/markdown_live_preview/Cargo.toml b/crates/markdown_live_preview/Cargo.toml
+index 94f4137..9ab610d 100644
+--- a/crates/markdown_live_preview/Cargo.toml
++++ b/crates/markdown_live_preview/Cargo.toml
+@@ -13,6 +13,8 @@ path = "src/markdown_live_preview.rs"
+ 
+ [dependencies]
+ anyhow.workspace = true
++serde_json.workspace = true
++smol.workspace = true
+ chrono.workspace = true
+ citations.workspace = true
+ clock.workspace = true
+diff --git a/crates/markdown_live_preview/src/markdown_live_preview.rs b/crates/markdown_live_preview/src/markdown_live_preview.rs
+index 9434f53..2558a7c 100644
+--- a/crates/markdown_live_preview/src/markdown_live_preview.rs
++++ b/crates/markdown_live_preview/src/markdown_live_preview.rs
+@@ -31,10 +31,14 @@ use gpui::{
+     App, AppContext as _, ClipboardItem, Context, ElementId, Empty, Entity, Focusable as _, Font,
+     FontWeight, HighlightStyle, Hsla, ImageSource, IntoElement, MouseButton, MouseDownEvent,
+     Resource, RetainAllImageCache, SharedString, SharedUri, StrikethroughStyle, Subscription,
+-    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
++    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems,
+ };
+ use language::LanguageName;
+ use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
++mod external_math;
++mod formula_svg;
++use formula_svg::FormulaSvg;
++mod math_typing;
+ use math_render::{MathStyle, MathTheme};
+ use multi_buffer::{
+     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+@@ -325,7 +329,13 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
+     let mut subscriptions = Vec::new();
+     subscriptions.push(
+         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
+-            EditorEvent::Reparsed(_) => recompute(editor, cx),
++            EditorEvent::Reparsed(_) => {
++                if inside_revealed_math(editor, cx) {
++                    defer_math_preview(editor, cx);
++                } else {
++                    recompute(editor, cx);
++                }
++            }
+             EditorEvent::SelectionsChanged { .. } => {
+                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                     let resizing = addon
+@@ -344,7 +354,16 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
+                     addon.focus_awaits_mouse_up = false;
+                     addon.focused = true;
+                 }
+-                apply_decorations(editor, cx);
++                if !inside_revealed_math(editor, cx) {
++                    if editor
++                        .addon::<LivePreviewAddon>()
++                        .is_some_and(|addon| addon.math_refresh.is_some())
++                    {
++                        recompute(editor, cx);
++                    } else {
++                        apply_decorations(editor, cx);
++                    }
++                }
+             }
+             EditorEvent::Focused | EditorEvent::Blurred => {
+                 let focused = matches!(event, EditorEvent::Focused);
+@@ -715,6 +734,8 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
+         code_font_family: None,
+         image_cache,
+         markers: None,
++        editing_math: None,
++        math_refresh: None,
+         applied_blocks: Vec::new(),
+         markdown_blocks: HashMap::default(),
+         selected_image: None,
+@@ -749,6 +770,8 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
+ }
+ 
+ struct LivePreviewAddon {
++    editing_math: Option<Range<Anchor>>,
++    math_refresh: Option<(std::time::Instant, gpui::Task<()>)>,
+     /// Per-editor override set by the toggle action; falls back to the setting.
+     enabled_override: Option<bool>,
+     /// Cache backing every local image this editor renders, so a file changed
+@@ -1492,7 +1515,54 @@ fn is_enabled(addon: &LivePreviewAddon, cx: &App) -> bool {
+         .unwrap_or_else(|| MarkdownLivePreviewSettings::get_global(cx).enabled)
+ }
+ 
++fn inside_revealed_math(editor: &Editor, cx: &App) -> bool {
++    let Some(range) = editor
++        .addon::<LivePreviewAddon>()
++        .and_then(|addon| addon.editing_math.as_ref())
++    else {
++        return false;
++    };
++    let [selection] = editor.selections.disjoint_anchors() else {
++        return false;
++    };
++    if editor.selections.pending_anchor().is_some() {
++        return false;
++    }
++    let snapshot = editor.buffer().read(cx).snapshot(cx);
++    if !range.start.is_valid(&snapshot) || !range.end.is_valid(&snapshot) {
++        return false;
++    }
++    let cursor = selection.start.to_offset(&snapshot);
++    cursor == selection.end.to_offset(&snapshot)
++        && range.start.to_offset(&snapshot) < cursor
++        && cursor < range.end.to_offset(&snapshot)
++}
++
++// The editor already paints the revealed source. Coalesce the expensive
++// decoration passes, but keep preview updates coming during sustained typing.
++fn defer_math_preview(editor: &mut Editor, cx: &mut Context<Editor>) {
++    use std::time::Instant;
++    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
++        return;
++    };
++    let start = addon
++        .math_refresh
++        .as_ref()
++        .map(|(start, _)| *start)
++        .unwrap_or_else(Instant::now);
++    let delay = math_typing::delay(start.elapsed());
++    let task = cx.spawn(async move |this, cx| {
++        cx.background_executor().timer(delay).await;
++        this.update(cx, |editor, cx| recompute(editor, cx))
++            .log_err();
++    });
++    addon.math_refresh = Some((start, task));
++}
++
+ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
++    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
++        addon.math_refresh = None;
++    }
+     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+         return;
+     };
+@@ -1904,6 +1974,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+         return;
+     };
++    addon.editing_math = None;
+     let markers = addon.markers.clone();
+     let image_cache = addon.image_cache.clone();
+     let callout_collapse = addon.callout_collapse.clone();
+@@ -1966,6 +2037,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+ 
+     let weak_editor = cx.weak_entity();
+     let mut concealments = Vec::new();
++    let mut editing_math = None;
+     let mut concealed_math = Vec::new();
+     for marker in &markers.inline {
+         let start = marker.range.start.to_point(&snapshot);
+@@ -1992,6 +2064,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+             .iter()
+             .any(|selection| selection.start <= span.end && span.start <= selection.end);
+         if revealed {
++            if matches!(marker.kind, InlineKind::Math { .. }) {
++                editing_math = Some(marker.range.clone());
++            }
+             continue;
+         }
+         // Start the render here rather than in the placeholder closure, which
+@@ -2123,6 +2198,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+                 // Editing display math keeps the rendering on screen: the
+                 // widget moves below the revealed source and live-updates
+                 // as the formula is typed, following Obsidian.
++                editing_math = Some(marker.range.clone());
+                 below = true;
+             } else if !keeps_widget_when_selected || explicitly_revealed {
+                 continue;
+@@ -2566,6 +2642,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+     }
+ 
+     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
++        if external_math::COMMAND.is_some()
++            && selection_offsets.len() == 1
++            && selection_offsets[0].is_empty()
++        {
++            addon.editing_math = editing_math;
++        }
+         addon.applied_blocks = new_applied_blocks;
+         addon.markdown_blocks = markdown_blocks;
+     }
+@@ -3085,9 +3167,9 @@ enum MathEntry {
+     /// A background render is in flight; callers show the LaTeX source.
+     Pending,
+     Ready {
+-        /// The formula as an SVG document, handed to `svg()` so that gpui
++        /// The formula as an SVG document, handed to GPUI so it
+         /// rasterizes it at the size it is actually drawn.
+-        svg: Arc<[u8]>,
++        svg: FormulaSvg,
+         /// Fraction of the formula's height that sits below the text baseline.
+         baseline_fraction: f32,
+         /// Width of the formula in ems, used to size the element so it takes
+@@ -3108,6 +3190,9 @@ enum MathEntry {
+ /// receives just an `&mut App`.
+ #[derive(Default)]
+ struct MathCache {
++    completed: std::cell::RefCell<Vec<(MathKey, MathEntry)>>,
++    in_flight: std::cell::Cell<usize>,
++    last_display: std::cell::RefCell<HashMap<(gpui::EntityId, Anchor), MathKey>>,
+     entries: HashMap<MathKey, MathEntry>,
+ }
+ 
+@@ -3141,9 +3226,9 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+     {
+         return;
+     }
+-    cx.default_global::<MathCache>()
+-        .entries
+-        .insert(key.clone(), MathEntry::Pending);
++    let cache = cx.default_global::<MathCache>();
++    cache.in_flight.set(cache.in_flight.get() + 1);
++    cache.entries.insert(key.clone(), MathEntry::Pending);
+ 
+     // `svg()` paints through an alpha mask and takes its color from the
+     // element's style, so the fill baked into the document never shows. That
+@@ -3156,7 +3241,12 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+         let rendered = cx
+             .background_spawn({
+                 let key = key.clone();
+-                async move { math_render::render_to_svg(&key.source, key.style, &theme) }
++                async move {
++                    if let Some(command) = external_math::COMMAND.as_ref() {
++                        return external_math::render(command, &key.source, key.style).await;
++                    }
++                    math_render::render_to_svg(&key.source, key.style, &theme)
++                }
+             })
+             .await;
+ 
+@@ -3166,7 +3256,7 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+                     baseline_fraction: rendered.baseline_fraction(),
+                     width_em: rendered.width_em,
+                     height_em: rendered.height_em + rendered.depth_em,
+-                    svg: Arc::from(rendered.svg.into_bytes()),
++                    svg: FormulaSvg::new(rendered.svg),
+                 },
+                 // The context layer only says which stage failed; the parser's
+                 // own message is the part that tells the user what to fix.
+@@ -3174,10 +3264,32 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+                     message: error.root_cause().to_string().into(),
+                 },
+             };
+-            cx.global_mut::<MathCache>().entries.insert(key, entry);
+-            // The placeholder closures read the cache during render, so every
+-            // open editor needs a repaint to pick the new image up.
+-            cx.refresh_windows();
++            let cache = cx.global::<MathCache>();
++            cache.in_flight.set(cache.in_flight.get().saturating_sub(1));
++            // A long document can produce hundreds of completions. Coalesce
++            // observer notifications and window refreshes during this burst.
++            if external_math::COMMAND.is_some()
++                && (cache.in_flight.get() > 0 || !cache.completed.borrow().is_empty())
++            {
++                let schedule = cache.completed.borrow().is_empty();
++                cache.completed.borrow_mut().push((key, entry));
++                if schedule {
++                    cx.spawn(async move |cx| {
++                        cx.background_executor()
++                            .timer(std::time::Duration::from_millis(32))
++                            .await;
++                        cx.update(|cx| {
++                            let cache = cx.global_mut::<MathCache>();
++                            cache.entries.extend(cache.completed.get_mut().drain(..));
++                            cx.refresh_windows();
++                        });
++                    })
++                    .detach();
++                }
++            } else {
++                cx.global_mut::<MathCache>().entries.insert(key, entry);
++                cx.refresh_windows();
++            }
+         });
+     })
+     .detach();
+@@ -3269,6 +3381,11 @@ fn math_source_fallback(
+     font_size: Pixels,
+     cx: &App,
+ ) -> AnyElement {
++    let source = match source.split_once('\0') {
++        Some((_, raw)) => SharedString::from(raw.to_owned()),
++        None => source,
++    };
++
+     let text = div()
+         .font(note_font(cx))
+         .text_size(font_size)
+@@ -3525,13 +3642,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
+                                 .w(layout.width)
+                                 .pt(layout.pad_top)
+                                 .pb(layout.pad_bottom)
+-                                .child(
+-                                    svg()
+-                                        .data(document)
+-                                        .text_color(text_color)
+-                                        .h(layout.height)
+-                                        .w(layout.width),
+-                                )
++                                .child(document.paint(text_color).h(layout.height).w(layout.width))
+                                 .into_any_element()
+                         }
+                         // While a render is in flight — and permanently for a
+@@ -5368,9 +5479,8 @@ fn render_cell_pieces(
+                                     .pt(layout.pad_top)
+                                     .pb(layout.pad_bottom)
+                                     .child(
+-                                        svg()
+-                                            .data(document)
+-                                            .text_color(cx.theme().colors().editor_foreground)
++                                        document
++                                            .paint(cx.theme().colors().editor_foreground)
+                                             .h(layout.height)
+                                             .w(layout.width),
+                                     )
+@@ -7823,10 +7933,29 @@ fn render_math_block(
+             style: MathStyle::Display,
+         };
+ 
+-        let content = match cx
+-            .try_global::<MathCache>()
+-            .and_then(|cache| cache.entries.get(&key))
+-        {
++        let mut stale = false;
++        let entry = cx.try_global::<MathCache>().and_then(|cache| {
++            let current = cache.entries.get(&key);
++            if external_math::COMMAND.is_some() {
++                let location = (editor.entity_id(), start);
++                let mut last = cache.last_display.borrow_mut();
++                if matches!(current, Some(MathEntry::Ready { .. })) {
++                    if last.get(&location) == Some(&key) {
++                        return current;
++                    }
++                    if last.len() >= 512 {
++                        last.clear();
++                    }
++                    last.insert(location, key.clone());
++                } else if below && let Some(previous) = last.get(&location) {
++                    // During an incomplete edit, dim the last valid preview.
++                    stale = true;
++                    return cache.entries.get(previous);
++                }
++            }
++            current
++        });
++        let content = match entry {
+             Some(MathEntry::Ready {
+                 svg: document,
+                 width_em,
+@@ -7838,9 +7967,12 @@ fn render_math_block(
+                     gpui::size(math_em * *width_em, math_em * *height_em),
+                     text_width - horizontal_padding * 2.0,
+                 );
+-                svg()
+-                    .data(document)
+-                    .text_color(text_color)
++                document
++                    .paint(if stale {
++                        text_color.opacity(0.45)
++                    } else {
++                        text_color
++                    })
+                     .h(size.height)
+                     .w(size.width)
+                     .into_any_element()
+@@ -8848,6 +8980,47 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
+         extraction.walk_inline_layer(root);
+     }
+ 
++    if external_math::COMMAND.is_some() {
++        // Keep the preamble in the cache identity, independent of render completion order.
++        let mut formulas = Vec::new();
++        for marker in &mut extraction.inline {
++            if let InlineKind::Math { source, .. } = &mut marker.kind {
++                formulas.push((
++                    marker.range.start.to_offset(&multibuffer_snapshot),
++                    Some(source),
++                    None,
++                ));
++            }
++        }
++        for marker in &mut extraction.blocks {
++            if let BlockRenderKind::Math { source } = &mut marker.kind {
++                formulas.push((
++                    marker.range.start.to_offset(&multibuffer_snapshot),
++                    None,
++                    Some(source),
++                ));
++            }
++        }
++        formulas.sort_by_key(|entry| entry.0);
++        let mut preamble = String::new();
++        for (_, inline, block) in formulas {
++            let original: &str = match (&inline, &block) {
++                (Some(value), _) => value.as_ref(),
++                (_, Some(value)) => value.as_str(),
++                _ => continue,
++            };
++            let contextual = (!preamble.is_empty()).then(|| format!("{preamble}\0{original}"));
++            math_typing::append_context(&mut preamble, original);
++            if let Some(contextual) = contextual {
++                if let Some(value) = inline {
++                    *value = contextual.into();
++                } else if let Some(value) = block {
++                    *value = contextual;
++                }
++            }
++        }
++    }
++
+     extraction.scan_wikilinks();
+     extraction.scan_citations();
+     extraction.scan_footnotes();
+diff --git a/crates/markdown_live_preview/src/external_math.rs b/crates/markdown_live_preview/src/external_math.rs
+new file mode 100644
+index 0000000..e6c1a89
+--- /dev/null
++++ b/crates/markdown_live_preview/src/external_math.rs
+@@ -0,0 +1,90 @@
++use anyhow::{Context as _, Result, ensure};
++use math_render::{MathStyle, RenderedMath};
++use serde_json::{Value, json};
++use smol::{
++    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
++    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
++};
++use std::{path::PathBuf, sync::LazyLock, time::Duration};
++
++pub(super) static COMMAND: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
++    std::env::var_os("SUZURI_MATH_RENDERER")
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++});
++
++struct Worker {
++    _child: Child,
++    input: ChildStdin,
++    output: BufReader<ChildStdout>,
++}
++impl Worker {
++    fn start(command: &PathBuf) -> Result<Self> {
++        let mut child = Command::new(command)
++            .kill_on_drop(true)
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .spawn()?;
++        Ok(Self {
++            input: child.stdin.take().context("renderer stdin")?,
++            output: BufReader::new(child.stdout.take().context("renderer stdout")?),
++            _child: child,
++        })
++    }
++    async fn exchange(&mut self, data: &[u8]) -> Result<Value> {
++        self.input.write_all(data).await?;
++        self.input.flush().await?;
++        let mut line = String::new();
++        self.output.read_line(&mut line).await?;
++        Ok(serde_json::from_str(&line)?)
++    }
++}
++static WORKER: LazyLock<smol::lock::Mutex<Option<Worker>>> =
++    LazyLock::new(|| smol::lock::Mutex::new(None));
++
++pub(super) async fn render(
++    command: &PathBuf,
++    source: &str,
++    style: MathStyle,
++) -> Result<RenderedMath> {
++    let (macros, source) = source.split_once('\0').unwrap_or(("", source));
++    let mut request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":"render",
++        "params":{"source":source,"macros":macros,"display":style==MathStyle::Display}}))?;
++    request.push(b'\n');
++    let mut slot = WORKER.lock().await;
++    for attempt in 0..2 {
++        let mut worker = match slot.take() {
++            Some(worker) => worker,
++            None => Worker::start(command)?,
++        };
++        let reply = smol::future::race(worker.exchange(&request), async {
++            smol::Timer::after(Duration::from_secs(5)).await;
++            anyhow::bail!("Math renderer timed out")
++        })
++        .await;
++        let response = match reply {
++            Err(error) if attempt == 0 => {
++                log::warn!("Restarting math renderer: {error}");
++                continue;
++            }
++            other => other?,
++        };
++        *slot = Some(worker);
++        if let Some(message) = response["error"]["message"].as_str() {
++            anyhow::bail!("{message}")
++        }
++        let result = &response["result"];
++        let metric = |name: &str| -> Result<f32> {
++            let value = result[name].as_f64().context("Missing math metric")?;
++            ensure!((0.0..=10000.0).contains(&value), "Invalid math metric");
++            Ok(value as f32)
++        };
++        return Ok(RenderedMath {
++            svg: result["svg"].as_str().context("Missing SVG")?.to_owned(),
++            width_em: metric("width_em")?,
++            height_em: metric("height_em")?,
++            depth_em: metric("depth_em")?,
++        });
++    }
++    anyhow::bail!("Renderer unavailable")
++}
+diff --git a/crates/markdown_live_preview/src/math_typing.rs b/crates/markdown_live_preview/src/math_typing.rs
+new file mode 100644
+index 0000000..93403ea
+--- /dev/null
++++ b/crates/markdown_live_preview/src/math_typing.rs
+@@ -0,0 +1,81 @@
++use std::time::Duration;
++
++pub(super) fn delay(elapsed: Duration) -> Duration {
++    Duration::from_millis(220)
++        .saturating_sub(elapsed)
++        .min(Duration::from_millis(75))
++}
++
++// Only definitions and explicit equation numbers can affect later expressions.
++// In particular, typing into a labelled equation must not invalidate the rest
++// of the article. Keep multiline definitions intact for the TeX scanner.
++pub(super) fn append_context(context: &mut String, source: &str) {
++    if context.len() >= 32768 || !source.contains('\\') {
++        return;
++    }
++    let commands = [r"\newcommand", r"\renewcommand", r"\providecommand"];
++    if commands.iter().any(|name| source.contains(name)) {
++        let before = context.len();
++        for line in source
++            .lines()
++            .filter(|line| commands.iter().any(|name| line.contains(name)))
++        {
++            let line = line.trim();
++            if !line.ends_with('}') || line.matches('{').count() != line.matches('}').count() {
++                context.truncate(before);
++                context.push_str(source);
++                context.push('\n');
++                return;
++            }
++            context.push_str(line);
++            context.push('\n');
++        }
++    }
++    if source.contains(r"\label{") {
++        for line in source
++            .lines()
++            .filter(|line| !commands.iter().any(|name| line.contains(name)))
++        {
++            let field = |prefix: &str| {
++                line.split_once(prefix)?
++                    .1
++                    .split_once('}')
++                    .map(|(value, _)| value)
++            };
++            if let (Some(tag), Some(label)) = (field(r"\tag{"), field(r"\label{")) {
++                context.push_str(&format!("\\tag{{{tag}}}\\label{{{label}}}\n"));
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn burst_is_coalesced_and_bounded() {
++        assert_eq!(delay(Duration::ZERO), Duration::from_millis(75));
++        assert_eq!(delay(Duration::from_millis(210)), Duration::from_millis(10));
++        assert_eq!(delay(Duration::from_millis(300)), Duration::ZERO);
++    }
++    #[test]
++    fn only_shared_changes_invalidate_later_equations() {
++        let context = |source: &str| {
++            let mut output = String::new();
++            append_context(&mut output, source);
++            output
++        };
++        let original = "\\newcommand{\\D}{D}\nx+y \\label{kl} \\tag{1}";
++        assert_eq!(
++            context(original),
++            context(&original.replace("x+y", "x+y+z"))
++        );
++        assert_ne!(context(original), context(&original.replace("{1}", "{2}")));
++        assert_ne!(context(original), context(&original.replace("{D}", "{E}")));
++        assert_eq!(context("x+y"), "");
++        assert_eq!(
++            context("\\newcommand{\\f}{\nx}"),
++            "\\newcommand{\\f}{\nx}\n"
++        );
++    }
++}
+diff --git a/crates/markdown_live_preview/src/formula_svg.rs b/crates/markdown_live_preview/src/formula_svg.rs
+new file mode 100644
+index 0000000..31618cc
+--- /dev/null
++++ b/crates/markdown_live_preview/src/formula_svg.rs
+@@ -0,0 +1,42 @@
++use gpui::SharedString;
++use std::sync::Arc;
++use util::ResultExt as _;
++
++#[derive(Clone)]
++pub(super) struct FormulaSvg {
++    bytes: Arc<[u8]>,
++    atlas_key: SharedString,
++}
++
++impl FormulaSvg {
++    pub(super) fn new(document: String) -> Self {
++        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
++        // Match GPUI's svg().data() key, but hash and own the bytes once
++        // per render instead of rebuilding both on every scroll frame.
++        let mut hasher = DefaultHasher::new();
++        document.as_bytes().hash(&mut hasher);
++        Self {
++            atlas_key: format!("__binary_svg__{}", hasher.finish()).into(),
++            bytes: Arc::from(document.into_bytes()),
++        }
++    }
++
++    pub(super) fn paint(&self, color: gpui::Hsla) -> gpui::Canvas<()> {
++        let data = self.clone();
++        gpui::canvas(
++            |_, _, _| (),
++            move |bounds, (), window, cx| {
++                window
++                    .paint_svg(
++                        bounds,
++                        data.atlas_key,
++                        Some(&data.bytes),
++                        Default::default(),
++                        color,
++                        cx,
++                    )
++                    .log_err();
++            },
++        )
++    }
++}

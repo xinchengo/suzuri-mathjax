@@ -1,0 +1,49 @@
+diff --git a/crates/editor/src/display_map/block_map.rs b/crates/editor/src/display_map/block_map.rs
+index 8b4546a..e724d0c 100644
+--- a/crates/editor/src/display_map/block_map.rs
++++ b/crates/editor/src/display_map/block_map.rs
+@@ -261,7 +261,8 @@ impl BlockPlacement<Anchor> {
+                     let start_wrap_row = wrap_snapshot.make_wrap_point(start, Bias::Left).row();
+                     end.column = buffer_snapshot.line_len(MultiBufferRow(end.row));
+                     let end_wrap_row = wrap_snapshot.make_wrap_point(end, Bias::Left).row();
+-                    Some(BlockPlacement::Replace(start_wrap_row..=end_wrap_row))
++                    (start_wrap_row <= end_wrap_row)
++                        .then_some(BlockPlacement::Replace(start_wrap_row..=end_wrap_row))
+                 }
+             }
+         }
+@@ -916,6 +917,34 @@ impl BlockMap {
+         }
+ 
+         let mut transforms = self.transforms.borrow_mut();
++        // A deferred block edit can refer to a previous soft-wrap layout.
++        // Rebuild from the current snapshot if unchanged spans no longer line
++        // up. Clamping one end would shift every subsequent block.
++        let old_rows = transforms.summary().input_rows;
++        let new_rows = max_point.row() + WrapRow(1);
++        let mut old_cursor = WrapRow(0);
++        let mut new_cursor = WrapRow(0);
++        let consistent = edits.iter().all(|edit| {
++            let valid = edit.old.start >= old_cursor
++                && edit.new.start >= new_cursor
++                && edit.old.start <= edit.old.end
++                && edit.new.start <= edit.new.end
++                && edit.old.end <= old_rows
++                && edit.new.end <= new_rows
++                && edit.old.start - old_cursor == edit.new.start - new_cursor;
++            old_cursor = edit.old.end;
++            new_cursor = edit.new.end;
++            valid
++        }) && old_rows - old_cursor == new_rows - new_cursor;
++        let edits = if consistent {
++            edits
++        } else {
++            vec![WrapEdit {
++                old: WrapRow(0)..old_rows,
++                new: WrapRow(0)..new_rows,
++            }]
++            .into()
++        };
+         let mut new_transforms = SumTree::default();
+         let mut cursor = transforms.cursor::<WrapRow>(());
+         let mut last_block_ix = 0;

@@ -1,0 +1,16 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+base=$PWD
+cd ../suzuri
+dir=$PWD/crates/markdown_live_preview/src/bin
+mkdir -p "$dir"
+link="$dir/suzuri_compare.rs"
+ln -s "$base/tests/compare.rs" "$link"
+trap 'unlink "$link"' EXIT
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo +1.100.0 build --config ../suzuri-mathjax/scroll.toml -j3 -p markdown_live_preview --bin suzuri_compare
+cd "$base"
+../suzuri/target/debug/suzuri_compare
+node src/compare.ts

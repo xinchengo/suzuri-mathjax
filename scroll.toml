@@ -1,0 +1,13 @@
+# Optimize the redraw path without recompiling the entire dependency graph in release mode.
+[profile.dev.package]
+gpui = { opt-level = 2 }
+gpui_platform_macos = { opt-level = 2 }
+gpui_renderer_metal = { opt-level = 2 }
+gpui_sum_tree = { opt-level = 2 }
+editor = { opt-level = 2 }
+rope = { opt-level = 2 }
+multi_buffer = { opt-level = 2 }
+text = { opt-level = 2 }
+markdown_live_preview = { opt-level = 2 }
+tiny-skia = { opt-level = 2 }
+usvg = { opt-level = 2 }

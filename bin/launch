@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+base=$(cd "$(dirname "$0")/.." && pwd)
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export SUZURI_MATH_RENDERER="$base/bin/suzuri-mathjax"
+if [ "$#" = 0 ]; then set -- "$base/fixtures/Preview.md"; fi
+exec "$base/../suzuri/target/debug/zed" --user-data-dir "${SUZURI_MATH_PROFILE:-$HOME/Library/Application Support/Suzuri MathJax}" "$@"
