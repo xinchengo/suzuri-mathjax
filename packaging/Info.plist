@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.suzuri.mathjax</string>
+<key>CFBundleExecutable</key><string>SuzuriMathJax</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleName</key><string>Suzuri MathJax</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>100</string>
+<key>CFBundleIconFile</key><string>Suzuri.icns</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>

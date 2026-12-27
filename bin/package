@@ -1,0 +1,42 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p out
+archive=$(awk '{print $2}' node.sha256)
+[[ -s out/$archive ]] || curl -fsSL --retry 3 "https://nodejs.org/dist/v24.14.0/$archive" -o "out/$archive"
+(cd out && shasum -a 256 -c ../node.sha256)
+stage=$(mktemp -d "$PWD/out/build.XXXXXX")
+app="$stage/Suzuri MathJax.app"
+r="$app/Contents/Resources"
+m="$r/mathjax"
+mkdir -p "$m/src" "$app/Contents/MacOS"
+cp packaging/Info.plist "$app/Contents/"
+clang -Os packaging/launcher.c -o "$app/Contents/MacOS/SuzuriMathJax"
+install -m755 packaging/renderer "$m/renderer"
+cp src/{renderer,server,outlines,context}.ts "$m/src/"
+cp package*.json "$m/"
+tar xzf "out/$archive" --strip-components=2 -C "$m" "${archive%.tar.gz}/bin/node"
+tar xOf "out/$archive" "${archive%.tar.gz}/LICENSE" > "$m/LICENSE-node"
+(cd "$m" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund)
+cp ../suzuri/LICENSE-* upstream.rev "$r/"
+icons="$stage/App.iconset"
+mkdir -p "$icons"
+for size in 16 32 128 256 512; do
+  for scale in 1 2; do
+    suffix=""; if [[ $scale == 2 ]]; then suffix=@2x; fi
+    sips -z "$((size*scale))" "$((size*scale))" ../suzuri/crates/zed/resources/app-icon-suzuri@2x.png --out "$icons/icon_${size}x${size}$suffix.png" >/dev/null
+  done
+done
+iconutil -c icns "$icons" -o "$r/Suzuri.icns"
+cp ../suzuri/target/debug/zed "$r/zed"
+strip -S -x "$r/zed"
+codesign --force --sign - "$r/zed"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+env -i PATH=/usr/bin:/bin HOME="$HOME" "$m/renderer" <<'JSON' | grep -q '"result":'
+{"id":1,"method":"render","params":{"source":"x+y=z"}}
+JSON
+if [[ -e 'out/Suzuri MathJax.app' ]]; then mv 'out/Suzuri MathJax.app' "$stage/previous.app"; fi
+mv "$app" out/
+ditto -c -k --keepParent 'out/Suzuri MathJax.app' out/Suzuri-MathJax-0.1.0-arm64.zip
+(cd out && shasum -a 256 *.zip > SHA256SUMS)

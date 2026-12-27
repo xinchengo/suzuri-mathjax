@@ -1,0 +1,49 @@
+name: Suzuri MathJax
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 2 * * 1'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+          cache: npm
+      - run: npm ci --ignore-scripts && npx tsc && npm test
+      - run: bin/prepare
+      - run: rustup toolchain install 1.100.0 --profile minimal && bin/test-typing
+      - name: Check latest Suzuri compatibility
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          git -C ../suzuri fetch --depth=1 origin HEAD
+          export GIT_INDEX_FILE="$RUNNER_TEMP/latest-index"
+          git -C ../suzuri read-tree FETCH_HEAD
+          git -C ../suzuri apply --cached --check "$PWD"/*.patch
+      - name: Build and package on Apple Silicon
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "$(uname -m)" = arm64
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          bin/build
+          bin/package
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: Suzuri-MathJax-arm64
+          path: |
+            out/*.zip
+            out/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0

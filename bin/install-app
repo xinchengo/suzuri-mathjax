@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+dest="$HOME/Applications/Suzuri MathJax.app"
+codesign --verify --deep --strict "out/Suzuri MathJax.app"
+mkdir -p "$HOME/Applications"
+next=$(mktemp -d "$HOME/Applications/.suzuri-install.XXXXXX")
+ditto "out/Suzuri MathJax.app" "$next/Suzuri MathJax.app"
+codesign --verify --deep --strict "$next/Suzuri MathJax.app"
+if [[ -e "$dest" ]]; then mv "$dest" "$next/previous.app"; fi
+if ! mv "$next/Suzuri MathJax.app" "$dest"; then
+  if [[ -e "$next/previous.app" ]]; then mv "$next/previous.app" "$dest"; fi
+  exit 1
+fi
+echo "Backup directory: $next"
