@@ -1,7 +1,7 @@
 diff --git a/crates/markdown_live_preview/src/markdown_live_preview.rs b/crates/markdown_live_preview/src/markdown_live_preview.rs
 --- a/crates/markdown_live_preview/src/markdown_live_preview.rs
 +++ b/crates/markdown_live_preview/src/markdown_live_preview.rs
-@@ -8842,6 +8842,10 @@
+@@ -8842,6 +8842,10 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
      for root in block_roots {
          extraction.walk_block_layer(root, &delimiters);
      }
@@ -12,75 +12,84 @@ diff --git a/crates/markdown_live_preview/src/markdown_live_preview.rs b/crates/
      extraction.claim_bracket_math(delimiters);
      extraction.bracket_math.sort_by_key(|range| range.start);
      for root in inline_roots {
-@@ -9351,6 +9355,44 @@
+@@ -9351,6 +9355,46 @@ impl Extraction<'_> {
          });
      }
 
-+    /// The inline grammar only sees one paragraph at a time. Recover display
-+    /// math split by a blank line, without pairing across unrelated blocks.
-+    fn claim_display_math_across_paragraphs(&mut self, mut node: tree_sitter::Node) {
++    /// Pair display delimiters before Markdown can interpret a continuation
++    /// such as "+ c" as a list item. Only cross compatible sibling blocks.
++    fn claim_display_math(&mut self, mut node: tree_sitter::Node) {
 +        let Some(first) = self.text.get(node.byte_range()) else {
 +            return;
 +        };
-+        // Only an unpaired final delimiter can open a cross-paragraph block.
-+        let mut delimiters = first.rmatch_indices("$$");
-+        let Some((offset, _)) = delimiters.next() else {
-+            return;
-+        };
-+        let start = node.start_byte() + offset;
-+        if !self.starts_its_line(start) || delimiters.count() % 2 != 0 {
-+            return;
-+        }
-+        let open = start..start + 2;
++        let mut delimiters = first.match_indices("$$");
++        while let Some((offset, _)) = delimiters.next() {
++            let start = node.start_byte() + offset;
++            let open = start..start + 2;
++            if let Some((offset, _)) = delimiters.next() {
++                let end = node.start_byte() + offset;
++                self.claim_bracket_formula(open, end..end + 2, true);
++                continue;
++            }
++            if !self.starts_its_line(start) {
++                break;
++            }
 +
-+        while let Some(next) = node.next_named_sibling() {
-+            if !matches!(
-+                next.kind(),
-+                "paragraph" | "setext_heading" | "indented_code_block"
-+            ) {
-+                break;
-+            }
-+            let Some(body) = self.text.get(next.byte_range()) else {
-+                break;
-+            };
-+            if let Some(offset) = body.find("$$") {
-+                let end = next.start_byte() + offset;
-+                if next.kind() != "indented_code_block" {
-+                    self.claim_bracket_formula(open, end..end + 2, true);
++            while let Some(next) = node.next_named_sibling() {
++                let Some(body) = self.text.get(next.byte_range()) else {
++                    break;
++                };
++                match next.kind() {
++                    "paragraph" | "setext_heading" | "indented_code_block" => {}
++                    "list" if body.starts_with("+ ") || body.starts_with("- ") => {}
++                    _ => break,
 +                }
-+                break;
++                if let Some(offset) = body.find("$$") {
++                    let end = next.start_byte() + offset;
++                    if next.kind() != "indented_code_block" {
++                        self.claim_bracket_formula(open, end..end + 2, true);
++                    }
++                    break;
++                }
++                node = next;
 +            }
-+            node = next;
 +        }
 +    }
 +
      /// A run of Setext underlines can split one display formula across several inline trees.
      fn claim_math_across_underlines(
          &mut self,
-@@ -9443,7 +9485,7 @@
+@@ -9443,9 +9487,12 @@ impl Extraction<'_> {
                      self.push_block_rows(start_row, end_row, 1, BlockRenderKind::Heading { level });
                      self.note_references_heading(node);
                  }
 -                "setext_heading"
-+                "paragraph" | "setext_heading" | "indented_code_block"
++                "paragraph" | "setext_heading" | "indented_code_block" | "list" | "list_item"
                      if self.bracket_math.last().is_some_and(|math| {
-                         math.start <= node.start_byte() && node.end_byte() <= math.end
+-                        math.start <= node.start_byte() && node.end_byte() <= math.end
++                        math.start <= node.start_byte()
++                            && self.text.get(node.byte_range()).is_some_and(|body| {
++                                node.start_byte() + body.trim_end().len() <= math.end
++                            })
                      }) => {}
-@@ -9460,6 +9502,7 @@
+                 "setext_heading" if self.claim_math_across_underlines(node, delimiters) => {
+                     push_children(node, &mut stack);
+@@ -9460,6 +9507,7 @@ impl Extraction<'_> {
                      self.push_block_rows(start_row, end_row, 1, BlockRenderKind::Rule);
                  }
                  "paragraph" => {
-+                    self.claim_display_math_across_paragraphs(node);
++                    self.claim_display_math(node);
                      self.recover_paragraph_tables(node);
                      push_children(node, &mut stack);
                  }
 diff --git a/crates/markdown_live_preview/src/tests.rs b/crates/markdown_live_preview/src/tests.rs
 --- a/crates/markdown_live_preview/src/tests.rs
 +++ b/crates/markdown_live_preview/src/tests.rs
-@@ -3455,5 +3455,58 @@
+@@ -3454,6 +3454,64 @@ async fn test_display_math_renders_as_block(cx: &mut TestAppContext) {
+     );
  }
 
- #[gpui::test]
++#[gpui::test]
 +async fn test_display_math_across_blank_lines(cx: &mut TestAppContext) {
 +    let mut cx = markdown_test_context(cx).await;
 +    cx.set_state("ˇBefore\n$$\na\n\n+b\n$$\nAfter\n\n$$\n\nx\n  \n+y\n\n$$\n");
@@ -100,6 +109,11 @@ diff --git a/crates/markdown_live_preview/src/tests.rs b/crates/markdown_live_pr
 +            .collect();
 +        assert_eq!(formulas, ["\na\n\n+b\n", "\n\nx\n  \n+y\n\n"]);
 +    });
++
++    cx.set_state("ˇBefore\n$$\na = b\n\n+ c\n$$\n\n$$\nx\n\n- y\n$$\n\n$$\nx+y\n$$\n");
++    cx.executor().run_until_parked();
++    assert_eq!(applied_block_count(&mut cx), 3);
++    assert!(!cx.display_text().contains("$$"));
 +
 +    cx.set_state("Before\n$$\na\n\nˇ+b\n$$\nAfter\n");
 +    cx.executor().run_until_parked();
@@ -133,6 +147,6 @@ diff --git a/crates/markdown_live_preview/src/tests.rs b/crates/markdown_live_pr
 +    }
 +}
 +
-+#[gpui::test]
+ #[gpui::test]
  async fn test_failed_display_math_keeps_the_renderer_message(cx: &mut TestAppContext) {
      let mut cx = markdown_test_context(cx).await;
