@@ -16,6 +16,10 @@ if ! git apply --reverse --check "${patches[@]}" 2>/dev/null; then
   git apply --check "${patches[@]}"
   git apply "${patches[@]}"
 fi
+if ! git apply --reverse --check "$base/display-math.patch" 2>/dev/null; then
+  git apply "$base/display-math.patch"
+fi
+patches+=("$base/display-math.patch")
 tmp=$(mktemp -d)
 export GIT_INDEX_FILE="$tmp/index"
 git read-tree HEAD

@@ -12,6 +12,8 @@ Local macOS build for Apple Silicon, Node 24+ and Rust 1.100.0. This requires th
 
 ## Protocol and limitations
 
+Live Preview keeps blank lines inside a display formula delimited by `$$`. The editor sends the complete source to MathJax, including whitespace-only lines. `display-math.patch` handles this in the Markdown parser.
+
 One local stdio worker receives one JSON-RPC line per formula, method render. Params are source (TeX without delimiters), display (boolean), macros (earlier equations containing definitions or labels). The result contains svg, width_em, height_em and depth_em. Requests run serially. A timeout or transport failure triggers one restart. Math errors are returned to the editor. Nothing is uploaded by the renderer.
 
 MathJax 4 uses mathjax-fira, local STIX and STHeiti outlines for missing characters, and a 256-entry in-memory result cache. Earlier equations are included in Suzuri's cache identity. Supported definitions use braced command names. The preprocessor handles common newcommand, renewcommand and providecommand forms, not arbitrary TeX scoping or redefinition of built-ins. Earlier explicit tag and label pairs on one line support ref and eqref. Tags are typeset alongside the expression. Automatic numbering, forward references, table-cell macro inheritance, complex nested optional arguments and arbitrary HTML or links are outside this prototype. Context collection stops at about 32 KiB and requests are limited to 65536 code units. Use trusted notes.

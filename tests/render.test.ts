@@ -5,6 +5,21 @@ import { render } from "../src/renderer.ts";
 import { Resvg } from "@resvg/resvg-js";
 const tex = String.raw;
 const macros = tex`\newcommand{\KL}[2]{\operatorname{KL}({#1}\parallel{#2})}`;
+
+test("blank lines inside display math preserve the aligned equation", async () => {
+  const source = tex`\begin{aligned}
+a &= b \\
+
+c &= d
+\end{aligned}`;
+  const withBlank = await render({ source, display: true });
+  const compact = await render({
+    source: source.replace("\n\n", "\n"),
+    display: true,
+  });
+  assert.equal(withBlank.svg, compact.svg);
+});
+
 test("cache isolation and macro edits", async () => {
   const source = tex`\KL P Q`;
   const first = await render({ source, macros });

@@ -1,0 +1,138 @@
+diff --git a/crates/markdown_live_preview/src/markdown_live_preview.rs b/crates/markdown_live_preview/src/markdown_live_preview.rs
+--- a/crates/markdown_live_preview/src/markdown_live_preview.rs
++++ b/crates/markdown_live_preview/src/markdown_live_preview.rs
+@@ -8842,6 +8842,10 @@
+     for root in block_roots {
+         extraction.walk_block_layer(root, &delimiters);
+     }
++    // A display formula may contain bracket escapes. Do not claim them twice.
++    delimiters.retain(|(range, _)| {
++        matches!(extraction.bracket_math_overlap(range.clone()), BracketMathOverlap::Clear)
++    });
+     extraction.claim_bracket_math(delimiters);
+     extraction.bracket_math.sort_by_key(|range| range.start);
+     for root in inline_roots {
+@@ -9351,6 +9355,44 @@
+         });
+     }
+
++    /// The inline grammar only sees one paragraph at a time. Recover display
++    /// math split by a blank line, without pairing across unrelated blocks.
++    fn claim_display_math_across_paragraphs(&mut self, mut node: tree_sitter::Node) {
++        let Some(first) = self.text.get(node.byte_range()) else {
++            return;
++        };
++        // Only an unpaired final delimiter can open a cross-paragraph block.
++        let mut delimiters = first.rmatch_indices("$$");
++        let Some((offset, _)) = delimiters.next() else {
++            return;
++        };
++        let start = node.start_byte() + offset;
++        if !self.starts_its_line(start) || delimiters.count() % 2 != 0 {
++            return;
++        }
++        let open = start..start + 2;
++
++        while let Some(next) = node.next_named_sibling() {
++            if !matches!(
++                next.kind(),
++                "paragraph" | "setext_heading" | "indented_code_block"
++            ) {
++                break;
++            }
++            let Some(body) = self.text.get(next.byte_range()) else {
++                break;
++            };
++            if let Some(offset) = body.find("$$") {
++                let end = next.start_byte() + offset;
++                if next.kind() != "indented_code_block" {
++                    self.claim_bracket_formula(open, end..end + 2, true);
++                }
++                break;
++            }
++            node = next;
++        }
++    }
++
+     /// A run of Setext underlines can split one display formula across several inline trees.
+     fn claim_math_across_underlines(
+         &mut self,
+@@ -9443,7 +9485,7 @@
+                     self.push_block_rows(start_row, end_row, 1, BlockRenderKind::Heading { level });
+                     self.note_references_heading(node);
+                 }
+-                "setext_heading"
++                "paragraph" | "setext_heading" | "indented_code_block"
+                     if self.bracket_math.last().is_some_and(|math| {
+                         math.start <= node.start_byte() && node.end_byte() <= math.end
+                     }) => {}
+@@ -9460,6 +9502,7 @@
+                     self.push_block_rows(start_row, end_row, 1, BlockRenderKind::Rule);
+                 }
+                 "paragraph" => {
++                    self.claim_display_math_across_paragraphs(node);
+                     self.recover_paragraph_tables(node);
+                     push_children(node, &mut stack);
+                 }
+diff --git a/crates/markdown_live_preview/src/tests.rs b/crates/markdown_live_preview/src/tests.rs
+--- a/crates/markdown_live_preview/src/tests.rs
++++ b/crates/markdown_live_preview/src/tests.rs
+@@ -3455,5 +3455,58 @@
+ }
+
+ #[gpui::test]
++async fn test_display_math_across_blank_lines(cx: &mut TestAppContext) {
++    let mut cx = markdown_test_context(cx).await;
++    cx.set_state("ˇBefore\n$$\na\n\n+b\n$$\nAfter\n\n$$\n\nx\n  \n+y\n\n$$\n");
++    cx.executor().run_until_parked();
++    assert_eq!(applied_block_count(&mut cx), 2);
++    assert!(!cx.display_text().contains("+b"));
++    assert!(cx.display_text().contains("After"));
++    cx.update_editor(|editor, _, cx| {
++        let markers = extract_markers(editor, cx).expect("markdown markers");
++        let formulas: Vec<_> = markers
++            .blocks
++            .iter()
++            .filter_map(|block| match &block.kind {
++                BlockRenderKind::Math { source } => Some(source.as_str()),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(formulas, ["\na\n\n+b\n", "\n\nx\n  \n+y\n\n"]);
++    });
++
++    cx.set_state("Before\n$$\na\n\nˇ+b\n$$\nAfter\n");
++    cx.executor().run_until_parked();
++    assert!(cx.display_text().contains("a\n\n+b"));
++}
++
++#[gpui::test]
++async fn test_display_math_respects_block_boundaries(cx: &mut TestAppContext) {
++    let mut cx = markdown_test_context(cx).await;
++    for text in [
++        "ˇBefore\n$$\na\n\n+b\n",
++        "ˇBefore\n$$\n\n$$\n",
++        "ˇBefore\n$$\na\n\n# Heading\n\nb\n$$\n",
++        "ˇBefore\n$$\na\n\n~~~\n$$\n~~~\n",
++        "ˇBefore\n~~~\n$$\na\n\n+b\n$$\n~~~\n",
++        "ˇBefore\n$$\na\n\n$$x$$\n",
++        "ˇBefore\n$\na\n\n+b\n$$\n",
++        "ˇBefore\n$$\na\n\n    $$\n",
++    ] {
++        cx.set_state(text);
++        cx.executor().run_until_parked();
++        cx.update_editor(|editor, _, cx| {
++            let markers = extract_markers(editor, cx).expect("markdown markers");
++            assert!(
++                !markers.blocks.iter().any(|block| {
++                    matches!(&block.kind, BlockRenderKind::Math { source } if source.contains("\n\n"))
++                }),
++                "{text}"
++            );
++        });
++    }
++}
++
++#[gpui::test]
+ async fn test_failed_display_math_keeps_the_renderer_message(cx: &mut TestAppContext) {
+     let mut cx = markdown_test_context(cx).await;
