@@ -4,7 +4,7 @@
 <key>CFBundleExecutable</key><string>SuzuriMathJax</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleName</key><string>Suzuri MathJax</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string><key>CFBundleVersion</key><string>100</string>
+<key>CFBundleShortVersionString</key><string>0.1.1</string><key>CFBundleVersion</key><string>101</string>
 <key>CFBundleIconFile</key><string>Suzuri.icns</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

@@ -19,6 +19,7 @@ jobs:
           node-version: '24.14.0'
           cache: npm
       - run: mkdir -p out && swiftc packaging/font.swift -o out/font && npm ci --ignore-scripts && npx tsc && npm test
+      - run: node --expose-gc tests/memory.ts
       - run: bin/prepare
       - run: rustup toolchain install 1.100.0 --profile minimal && bin/test-typing
       - name: Check latest Suzuri compatibility
@@ -37,6 +38,7 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
           bin/build
+          bin/test-selection
           bin/package
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
@@ -47,3 +49,25 @@ jobs:
             out/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Suzuri-MathJax-arm64
+      - name: Verify and publish tagged Apple Silicon build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="Suzuri-MathJax-${GITHUB_REF_NAME#v}-arm64.zip"
+          test -s "$zip"
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "$zip" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "Suzuri MathJax $GITHUB_REF_NAME" \
+            --notes "Apple Silicon macOS build. Ad hoc signed, without Apple notarization. Verify the ZIP with SHA256SUMS."

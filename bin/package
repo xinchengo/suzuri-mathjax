@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
+version=$(node -p 'require("./package.json").version')
+[[ $(plutil -extract CFBundleShortVersionString raw packaging/Info.plist) == "$version" ]]
+zip="Suzuri-MathJax-$version-arm64.zip"
 archive=$(awk '{print $2}' node.sha256)
 [[ -s out/$archive ]] || curl -fsSL --retry 3 "https://nodejs.org/dist/v24.14.0/$archive" -o "out/$archive"
 (cd out && shasum -a 256 -c ../node.sha256)
@@ -39,5 +42,5 @@ env -i PATH=/usr/bin:/bin HOME="$HOME" "$m/renderer" <<'JSON' | grep -q '"result
 JSON
 if [[ -e 'out/Suzuri MathJax.app' ]]; then mv 'out/Suzuri MathJax.app' "$stage/previous.app"; fi
 mv "$app" out/
-ditto -c -k --keepParent 'out/Suzuri MathJax.app' out/Suzuri-MathJax-0.1.0-arm64.zip
-(cd out && shasum -a 256 *.zip > SHA256SUMS)
+ditto -c -k --keepParent 'out/Suzuri MathJax.app' "out/$zip"
+(cd out && shasum -a 256 "$zip" > SHA256SUMS)
