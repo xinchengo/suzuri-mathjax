@@ -26,7 +26,7 @@ index 94f4137..9ab610d 100644
  citations.workspace = true
  clock.workspace = true
 diff --git a/crates/markdown_live_preview/src/markdown_live_preview.rs b/crates/markdown_live_preview/src/markdown_live_preview.rs
-index 9434f53..2558a7c 100644
+index 9434f53..f443193 100644
 --- a/crates/markdown_live_preview/src/markdown_live_preview.rs
 +++ b/crates/markdown_live_preview/src/markdown_live_preview.rs
 @@ -31,10 +31,14 @@ use gpui::{
@@ -177,7 +177,15 @@ index 9434f53..2558a7c 100644
              continue;
          }
          // Start the render here rather than in the placeholder closure, which
-@@ -2123,6 +2198,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+@@ -1999,6 +2074,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+         // pending entry.
+         if let InlineKind::Math { source, style } = &marker.kind {
+             let key = MathKey {
++                family: note_font(cx).family,
+                 source: source.clone(),
+                 style: *style,
+             };
+@@ -2123,6 +2199,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                  // Editing display math keeps the rendering on screen: the
                  // widget moves below the revealed source and live-updates
                  // as the formula is typed, following Obsidian.
@@ -185,7 +193,23 @@ index 9434f53..2558a7c 100644
                  below = true;
              } else if !keeps_widget_when_selected || explicitly_revealed {
                  continue;
-@@ -2566,6 +2642,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+@@ -2345,6 +2422,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+                             },
+                             CellSegment::Math(source) => {
+                                 let key = MathKey {
++                                    family: note_font(cx).family,
+                                     source: SharedString::from(source.to_string()),
+                                     style: MathStyle::Inline,
+                                 };
+@@ -2502,6 +2580,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+             BlockRenderKind::Math { source } => {
+                 request_math_render(
+                     MathKey {
++                        family: note_font(cx).family,
+                         source: SharedString::from(source.clone()),
+                         style: MathStyle::Display,
+                     },
+@@ -2566,6 +2645,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
      }
  
      if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -198,7 +222,15 @@ index 9434f53..2558a7c 100644
          addon.applied_blocks = new_applied_blocks;
          addon.markdown_blocks = markdown_blocks;
      }
-@@ -3085,9 +3167,9 @@ enum MathEntry {
+@@ -3077,6 +3162,7 @@ fn embed_section(text: &str, section: &str) -> Option<String> {
+ 
+ #[derive(Clone, PartialEq, Eq, Hash)]
+ struct MathKey {
++    family: SharedString,
+     source: SharedString,
+     style: MathStyle,
+ }
+@@ -3085,9 +3171,9 @@ enum MathEntry {
      /// A background render is in flight; callers show the LaTeX source.
      Pending,
      Ready {
@@ -210,7 +242,7 @@ index 9434f53..2558a7c 100644
          /// Fraction of the formula's height that sits below the text baseline.
          baseline_fraction: f32,
          /// Width of the formula in ems, used to size the element so it takes
-@@ -3108,6 +3190,9 @@ enum MathEntry {
+@@ -3108,6 +3194,9 @@ enum MathEntry {
  /// receives just an `&mut App`.
  #[derive(Default)]
  struct MathCache {
@@ -220,7 +252,7 @@ index 9434f53..2558a7c 100644
      entries: HashMap<MathKey, MathEntry>,
  }
  
-@@ -3141,9 +3226,9 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+@@ -3141,13 +3230,13 @@ fn request_math_render(key: MathKey, cx: &mut App) {
      {
          return;
      }
@@ -231,23 +263,30 @@ index 9434f53..2558a7c 100644
 +    cache.in_flight.set(cache.in_flight.get() + 1);
 +    cache.entries.insert(key.clone(), MathEntry::Pending);
  
-     // `svg()` paints through an alpha mask and takes its color from the
-     // element's style, so the fill baked into the document never shows. That
-@@ -3156,7 +3241,12 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+-    // `svg()` paints through an alpha mask and takes its color from the
+-    // element's style, so the fill baked into the document never shows. That
++    // Resolve the editor foreground at paint time so a single SVG can
++    // serve every theme, including formulas with explicit TeX colors.
+-    // is why `MathKey` carries no color: one render serves every theme.
++    // The built-in renderer uses a monochrome mask.
+     let theme = MathTheme {
+         text_color: gpui::black(),
+         font_size: MATH_LAYOUT_EM,
+@@ -3156,7 +3245,12 @@ fn request_math_render(key: MathKey, cx: &mut App) {
          let rendered = cx
              .background_spawn({
                  let key = key.clone();
 -                async move { math_render::render_to_svg(&key.source, key.style, &theme) }
 +                async move {
 +                    if let Some(command) = external_math::COMMAND.as_ref() {
-+                        return external_math::render(command, &key.source, key.style).await;
++                        return external_math::render(command, &key.source, key.style, &key.family).await;
 +                    }
 +                    math_render::render_to_svg(&key.source, key.style, &theme)
 +                }
              })
              .await;
  
-@@ -3166,7 +3256,7 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+@@ -3166,7 +3260,7 @@ fn request_math_render(key: MathKey, cx: &mut App) {
                      baseline_fraction: rendered.baseline_fraction(),
                      width_em: rendered.width_em,
                      height_em: rendered.height_em + rendered.depth_em,
@@ -256,7 +295,7 @@ index 9434f53..2558a7c 100644
                  },
                  // The context layer only says which stage failed; the parser's
                  // own message is the part that tells the user what to fix.
-@@ -3174,10 +3264,32 @@ fn request_math_render(key: MathKey, cx: &mut App) {
+@@ -3174,10 +3268,32 @@ fn request_math_render(key: MathKey, cx: &mut App) {
                      message: error.root_cause().to_string().into(),
                  },
              };
@@ -293,7 +332,7 @@ index 9434f53..2558a7c 100644
          });
      })
      .detach();
-@@ -3269,6 +3381,11 @@ fn math_source_fallback(
+@@ -3269,6 +3385,11 @@ fn math_source_fallback(
      font_size: Pixels,
      cx: &App,
  ) -> AnyElement {
@@ -305,7 +344,15 @@ index 9434f53..2558a7c 100644
      let text = div()
          .font(note_font(cx))
          .text_size(font_size)
-@@ -3525,13 +3642,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
+@@ -3500,6 +3621,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
+                 at_editor_font_size(move |font_size, cx| {
+                     let text_color = cx.theme().colors().editor_foreground;
+                     let key = MathKey {
++                        family: note_font(cx).family,
+                         source: source.clone(),
+                         style,
+                     };
+@@ -3525,13 +3647,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                                  .w(layout.width)
                                  .pt(layout.pad_top)
                                  .pb(layout.pad_bottom)
@@ -320,7 +367,7 @@ index 9434f53..2558a7c 100644
                                  .into_any_element()
                          }
                          // While a render is in flight — and permanently for a
-@@ -5368,9 +5479,8 @@ fn render_cell_pieces(
+@@ -5368,9 +5484,8 @@ fn render_cell_pieces(
                                      .pt(layout.pad_top)
                                      .pb(layout.pad_bottom)
                                      .child(
@@ -332,7 +379,12 @@ index 9434f53..2558a7c 100644
                                              .h(layout.height)
                                              .w(layout.width),
                                      )
-@@ -7823,10 +7933,29 @@ fn render_math_block(
+@@ -7819,14 +7934,34 @@ fn render_math_block(
+         let font_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
+         let text_color = cx.theme().colors().editor_foreground;
+         let key = MathKey {
++            family: note_font(cx).family,
+             source: source.clone(),
              style: MathStyle::Display,
          };
  
@@ -366,7 +418,7 @@ index 9434f53..2558a7c 100644
              Some(MathEntry::Ready {
                  svg: document,
                  width_em,
-@@ -7838,9 +7967,12 @@ fn render_math_block(
+@@ -7838,9 +7973,12 @@ fn render_math_block(
                      gpui::size(math_em * *width_em, math_em * *height_em),
                      text_width - horizontal_padding * 2.0,
                  );
@@ -382,7 +434,7 @@ index 9434f53..2558a7c 100644
                      .h(size.height)
                      .w(size.width)
                      .into_any_element()
-@@ -8848,6 +8980,47 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
+@@ -8848,6 +8986,47 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
          extraction.walk_inline_layer(root);
      }
  
@@ -432,10 +484,10 @@ index 9434f53..2558a7c 100644
      extraction.scan_footnotes();
 diff --git a/crates/markdown_live_preview/src/external_math.rs b/crates/markdown_live_preview/src/external_math.rs
 new file mode 100644
-index 0000000..e6c1a89
+index 0000000..228d1ea
 --- /dev/null
 +++ b/crates/markdown_live_preview/src/external_math.rs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,91 @@
 +use anyhow::{Context as _, Result, ensure};
 +use math_render::{MathStyle, RenderedMath};
 +use serde_json::{Value, json};
@@ -484,10 +536,11 @@ index 0000000..e6c1a89
 +    command: &PathBuf,
 +    source: &str,
 +    style: MathStyle,
++    family: &str,
 +) -> Result<RenderedMath> {
 +    let (macros, source) = source.split_once('\0').unwrap_or(("", source));
 +    let mut request = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":"render",
-+        "params":{"source":source,"macros":macros,"display":style==MathStyle::Display}}))?;
++        "params":{"family":family,"source":source,"macros":macros,"display":style==MathStyle::Display}}))?;
 +    request.push(b'\n');
 +    let mut slot = WORKER.lock().await;
 +    for attempt in 0..2 {
@@ -618,15 +671,23 @@ new file mode 100644
 index 0000000..31618cc
 --- /dev/null
 +++ b/crates/markdown_live_preview/src/formula_svg.rs
-@@ -0,0 +1,42 @@
-+use gpui::SharedString;
+@@ -0,0 +1,103 @@
++use gpui::{DevicePixels, Hsla, RenderImage, SharedString, Size, SvgRenderer, SvgSize};
++use parking_lot::Mutex;
 +use std::sync::Arc;
 +use util::ResultExt as _;
++
++struct Raster {
++    size: Size<DevicePixels>,
++    color: Hsla,
++    image: Arc<RenderImage>,
++}
 +
 +#[derive(Clone)]
 +pub(super) struct FormulaSvg {
 +    bytes: Arc<[u8]>,
 +    atlas_key: SharedString,
++    raster: Option<Arc<Mutex<Option<Raster>>>>,
 +}
 +
 +impl FormulaSvg {
@@ -636,10 +697,51 @@ index 0000000..31618cc
 +        // per render instead of rebuilding both on every scroll frame.
 +        let mut hasher = DefaultHasher::new();
 +        document.as_bytes().hash(&mut hasher);
++        // MathJax sets currentColor on the root group and adds fills for
++        // explicit TeX colors. GPUI's alpha mask would discard those fills.
++        let colored = document.split_once("fill=\"currentColor\"")
++            .is_some_and(|(_, rest)| rest.contains(" fill=\""));
 +        Self {
++            raster: colored.then(|| Arc::new(Mutex::new(None))),
 +            atlas_key: format!("__binary_svg__{}", hasher.finish()).into(),
 +            bytes: Arc::from(document.into_bytes()),
 +        }
++    }
++
++    fn colored_image(
++        &self,
++        size: Size<DevicePixels>,
++        color: Hsla,
++        renderer: &SvgRenderer,
++    ) -> Option<Arc<RenderImage>> {
++        let mut cache = self.raster.as_ref()?.lock();
++        if let Some(raster) = cache.as_ref()
++            && raster.size == size
++            && raster.color == color
++        {
++            return Some(raster.image.clone());
++        }
++        let rgb = color.to_rgb();
++        let foreground = format!(
++            "rgb({},{},{})",
++            (rgb.r * 255.).round() as u8,
++            (rgb.g * 255.).round() as u8,
++            (rgb.b * 255.).round() as u8
++        );
++        let svg = std::str::from_utf8(&self.bytes)
++            .ok()?
++            .replace("currentColor", &foreground)
++            .replacen("<svg ", &format!("<svg opacity=\"{}\" ", color.a), 1);
++        let parsed = renderer.parse_svg(svg.as_bytes()).log_err()?;
++        let image = renderer
++            .render_parsed(&parsed, SvgSize::ExactSize(size))
++            .log_err()?;
++        *cache = Some(Raster {
++            size,
++            color,
++            image: image.clone(),
++        });
++        Some(image)
 +    }
 +
 +    pub(super) fn paint(&self, color: gpui::Hsla) -> gpui::Canvas<()> {
@@ -647,6 +749,18 @@ index 0000000..31618cc
 +        gpui::canvas(
 +            |_, _, _| (),
 +            move |bounds, (), window, cx| {
++                if data.raster.is_some() {
++                    let scale = window.scale_factor() * gpui::SMOOTH_SVG_SCALE_FACTOR;
++                    let size = bounds
++                        .size
++                        .map(|px| DevicePixels::from((f32::from(px) * scale).ceil() as i32));
++                    if let Some(image) = data.colored_image(size, color, &cx.svg_renderer()) {
++                        window
++                            .paint_image(bounds, bounds, Default::default(), image, 0, false)
++                            .log_err();
++                        return;
++                    }
++                }
 +                window
 +                    .paint_svg(
 +                        bounds,

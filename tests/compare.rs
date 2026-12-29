@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
         let context = &preamble;
         let key = format!("{context}\0{source}");
         let start = std::time::Instant::now();
-        match smol::block_on(external_math::render(&command, &key, style)) {
+        match smol::block_on(external_math::render(&command, &key, style, "")) {
             Ok(result) => {
                 anyhow::ensure!(result.svg.contains("<svg") && result.width_em > 0.0);
                 times.push(start.elapsed().as_micros());

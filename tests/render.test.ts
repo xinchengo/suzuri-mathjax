@@ -6,6 +6,19 @@ import { Resvg } from "@resvg/resvg-js";
 const tex = String.raw;
 const macros = tex`\newcommand{\KL}[2]{\operatorname{KL}({#1}\parallel{#2})}`;
 
+test("scoped TeX colors leave surrounding symbols in the foreground", async () => {
+  const { svg } = await render({
+    source: tex`{\color{red}x}+{\color[RGB]{0,0,255}y}`,
+  });
+  assert.match(svg, /fill="currentColor"/);
+  const pixels = new Resvg(svg).render().pixels;
+  const colors = new Set<string>();
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] === 255) colors.add(pixels.subarray(i, i + 3).toString("hex"));
+  }
+  assert.deepEqual(colors, new Set(["ff0000", "000000", "0000ff"]));
+});
+
 test("blank lines inside display math preserve the aligned equation", async () => {
   const source = tex`\begin{aligned}
 a &= b \\
@@ -101,3 +114,62 @@ test("inline relations retain both sides including the closing delimiter", async
   const { svg } = await render({ source: "a+b=c" });
   assert.match(svg, /data-c="1D450"/);
 });
+
+test(
+  "editor text uses measured advances, isolated from math and other fonts",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const family = "Helvetica";
+    const source = tex`\text{A 中文 \& B}`;
+    const before = await render({ source });
+    const custom = await render({ source, family });
+    assert.notEqual(custom.svg, before.svg);
+    assert.doesNotMatch(custom.svg, /<text|href=/);
+    assert.equal(
+      (await render({ source: "x+y", family })).svg,
+      (await render({ source: "x+y" })).svg,
+    );
+    assert.equal(await render({ source }), before);
+    assert.ok(
+      (await render({ source: tex`\text{WWWW}`, family })).width_em >
+        3 * (await render({ source: tex`\text{iiii}`, family })).width_em,
+    );
+  },
+);
+
+test("fresh macro and color state after successful and failed requests", async () => {
+  const definitions = tex`\gdef\isolated{x}\definecolor{red}{RGB}{0,255,0}`;
+  const custom = await render({
+    source: definitions + tex`\color{red}\isolated`,
+  });
+  assert.match(custom.svg, /fill="#00ff00"/);
+  await assert.rejects(render({ source: tex`\isolated` }), /Undefined/);
+  assert.match((await render({ source: tex`\color{red}a` })).svg, /fill="red"/);
+  await assert.rejects(
+    render({ source: definitions + tex`\unknowncommand` }),
+    /Undefined/,
+  );
+  await assert.rejects(render({ source: tex`\isolated+1` }), /Undefined/);
+  assert.match((await render({ source: tex`\color{red}b` })).svg, /fill="red"/);
+});
+
+test("mathtools tag definitions are local to a request", async () => {
+  await render({ source: tex`\newtagform{local}{(}{)}x` });
+  await render({ source: tex`\newtagform{local}{[}{]}y` });
+});
+
+test(
+  "font measurement is isolated on cache misses and after errors",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const source = tex`\text{iiiiiiii}`;
+    const ordinary = await render({ source });
+    const narrow = await render({ source, family: "Helvetica" });
+    const wide = await render({ source, family: "Courier" });
+    assert.ok(wide.width_em > narrow.width_em * 2);
+    await assert.rejects(
+      render({ source: tex`\unknowncommand`, family: "Helvetica" }),
+    );
+    assert.deepEqual(await render({ source: source + " " }), ordinary);
+  },
+);

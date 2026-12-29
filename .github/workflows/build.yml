@@ -18,7 +18,7 @@ jobs:
         with:
           node-version: '24.14.0'
           cache: npm
-      - run: npm ci --ignore-scripts && npx tsc && npm test
+      - run: mkdir -p out && swiftc packaging/font.swift -o out/font && npm ci --ignore-scripts && npx tsc && npm test
       - run: bin/prepare
       - run: rustup toolchain install 1.100.0 --profile minimal && bin/test-typing
       - name: Check latest Suzuri compatibility
