@@ -1,0 +1,97 @@
+diff --git a/crates/citations/src/bibliography.rs b/crates/citations/src/bibliography.rs
+index 7e3ef79..e491434 100644
+--- a/crates/citations/src/bibliography.rs
++++ b/crates/citations/src/bibliography.rs
+@@ -385,6 +385,9 @@ pub fn citation_key_at(
+     buffer: &Buffer,
+     offset: usize,
+ ) -> Option<(std::ops::Range<usize>, SharedString)> {
++    if offset > buffer.len() || !buffer.as_rope().is_char_boundary(offset) {
++        return None;
++    }
+     let mut start = offset;
+     let mut characters = buffer.reversed_chars_at(offset);
+     let mut at_found = false;
+diff --git a/crates/citations/src/open_source.rs b/crates/citations/src/open_source.rs
+index a6ec933..6d816dd 100644
+--- a/crates/citations/src/open_source.rs
++++ b/crates/citations/src/open_source.rs
+@@ -6,7 +6,7 @@
+ use std::path::{Path, PathBuf};
+ 
+ use editor::Editor;
+-use editor::ToOffset as _;
++use language::ToOffset as _;
+ use gpui::{App, Context, InteractiveElement as _, TaskExt as _, Window, actions};
+ use project::Project;
+ use settings::Settings as _;
+@@ -56,13 +56,17 @@ pub fn source_for_cursor(
+     let multibuffer = editor.buffer().read(cx);
+     let buffer = multibuffer.as_singleton()?;
+     let buffer = buffer.read(cx);
+-    // A singleton multibuffer's offsets are the buffer's own.
+-    let offset = editor
+-        .selections
+-        .newest_anchor()
+-        .head()
+-        .to_offset(&multibuffer.snapshot(cx))
+-        .0;
++    // Expanded deleted hunks occupy multibuffer bytes but no live file bytes.
++    let head = editor.selections.newest_anchor().head();
++    if head.diff_base_anchor().is_some() {
++        return None;
++    }
++    let snapshot = multibuffer.snapshot(cx);
++    let (anchor, _) = snapshot.anchor_to_buffer_anchor(head)?;
++    if !buffer.can_resolve(&anchor) {
++        return None;
++    }
++    let offset = anchor.to_offset(buffer);
+     let (_, key) = citation_key_at(buffer, offset)?;
+     let file = buffer.file()?;
+     let worktree = project.worktree_for_id(file.worktree_id(cx), cx)?;
+diff --git a/crates/text/src/text.rs b/crates/text/src/text.rs
+index cfbffd5..9fa8754 100644
+--- a/crates/text/src/text.rs
++++ b/crates/text/src/text.rs
+@@ -2659,7 +2659,7 @@ impl BufferSnapshot {
+     }
+ 
+     pub fn anchor_at<T: ToOffset>(&self, position: T, bias: Bias) -> Anchor {
+-        self.anchor_at_offset(position.to_offset(self), bias)
++        self.anchor_at_offset(position.to_anchor_offset(self, bias), bias)
+     }
+ 
+     fn anchor_at_offset(&self, mut offset: usize, bias: Bias) -> Anchor {
+@@ -3420,6 +3420,10 @@ impl operation_queue::Operation for Operation {
+ }
+ 
+ pub trait ToOffset {
++    fn to_anchor_offset(&self, snapshot: &BufferSnapshot, _bias: Bias) -> usize {
++        self.to_offset(snapshot)
++    }
++
+     fn to_offset(&self, snapshot: &BufferSnapshot) -> usize;
+     /// Turns this point into the next offset in the buffer that comes after this, respecting utf8 boundaries.
+     fn to_next_offset(&self, snapshot: &BufferSnapshot) -> usize {
+@@ -3443,6 +3447,20 @@ impl ToOffset for Point {
+ }
+ 
+ impl ToOffset for usize {
++    fn to_anchor_offset(&self, snapshot: &BufferSnapshot, bias: Bias) -> usize {
++        // A display offset may predate a live-preview layout change. Respect
++        // anchor affinity before to_offset can assert or round both ends left.
++        let offset = (*self).min(snapshot.len());
++        if snapshot.as_rope().is_char_boundary(offset) && offset == *self {
++            return offset;
++        }
++        static REPORTED: std::sync::Once = std::sync::Once::new();
++        REPORTED.call_once(|| {
++            log::warn!("Invalid anchor offset {} (length {}), backtrace: {}", self, snapshot.len(), std::backtrace::Backtrace::force_capture());
++        });
++        snapshot.clip_offset(offset, bias)
++    }
++
+     #[track_caller]
+     fn to_offset(&self, snapshot: &BufferSnapshot) -> usize {
+         if !snapshot

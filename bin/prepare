@@ -11,7 +11,7 @@ cd ../suzuri
 git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --depth=1 https://github.com/harrywang/suzuri.git "$rev"
 git rev-parse --verify HEAD >/dev/null 2>&1 || git checkout --detach "$rev"
 [[ $(git rev-parse HEAD) == "$rev" ]] || { echo 'Unexpected Suzuri revision'; exit 1; }
-patches=("$base/suzuri.patch" "$base/selection-fix.patch" "$base/wrap-fix.patch")
+patches=("$base/suzuri.patch" "$base/selection-fix.patch" "$base/wrap-fix.patch" "$base/utf8.patch")
 if ! git apply --reverse --check "${patches[@]}" 2>/dev/null; then
   git apply --check "${patches[@]}"
   git apply "${patches[@]}"

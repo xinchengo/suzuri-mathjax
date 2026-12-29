@@ -1,5 +1,4 @@
-use gpui_sum_tree::Bias;
-use rope::{Point, Rope};
+use text::{Bias, Point, Rope};
 fn main() {
     let sample = "fty} e^{-x^2}\\,\\mathrm{d}x = \\sqrt{\\pi}\n$$\n\n~~~tex\n\\renewcommand{\\KL}[2]{WRONG}\n~~~\n\nThe fenced example must not change $\\KL{P}{Q}$.\n中文";
     let rope = Rope::from(sample);
